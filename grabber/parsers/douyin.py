@@ -12,6 +12,8 @@ from .base import (
     UA_ANDROID,
     _dy_is_audio_stream,
     UA_IOS,
+    _dy_transform,
+    _dy_transform_has_size,
     absorb_cookies,
     clean_text,
     douyin_image_pick,
@@ -19,6 +21,7 @@ from .base import (
     extract_json_block,
     fetch,
     get_douyin_cookie,
+    measure_image_size,
 )
 from .web_api import web_detail
 
@@ -309,6 +312,67 @@ async def _from_share(aweme_id: str, headers: dict[str, str]) -> tuple[list[dict
     return [], {}
 
 
+def _looks_downscaled(items: list[dict[str, Any]]) -> bool:
+    """HTTP 拿到的图片是否可能是平台缩小档（lqen/shrink/写死尺寸）。"""
+    for it in items:
+        tr = _dy_transform(it.get("url") or "")
+        if _dy_transform_has_size(tr) or "shrink" in tr or "lqen" in tr:
+            return True
+    return False
+
+
+async def _browser_upgrade_images(
+    aweme_id: str, items: list[dict[str, Any]], warnings: list[str]
+) -> None:
+    """图集：分享页只给缩小档时，用无头浏览器取网页同档（原尺寸）图片。
+
+    失败只写 warning、保留 HTTP 结果——兜底不能把本来能用的解析搞挂。
+    """
+    try:
+        from . import browser_images  # 懒加载：没装 Playwright 也不影响视频解析
+    except Exception as e:  # noqa: BLE001
+        warnings.append("图片：浏览器兜底模块加载失败（%s）" % type(e).__name__)
+        return
+    if not browser_images.enabled():
+        warnings.append("图片：浏览器兜底已关闭（GRABBER_DOUYIN_BROWSER=0），返回平台分享档。")
+        return
+    ok, why = browser_images.available()
+    if not ok:
+        warnings.append("图片：浏览器兜底不可用（%s），返回平台分享档。" % why)
+        return
+
+    urls = await asyncio.to_thread(browser_images.fetch_douyin_images, aweme_id)
+    if len(urls) < len(items):
+        warnings.append(
+            "图片：浏览器兜底未拿到完整图集（%d/%d 张），返回平台分享档。"
+            % (len(urls), len(items))
+        )
+        return
+    urls = urls[: len(items)]
+    sizes = await asyncio.gather(
+        *(measure_image_size(u) for u in urls), return_exceptions=True
+    )
+    new_items: list[dict[str, Any]] = []
+    for u, size in zip(urls, sizes):
+        w = h = None
+        if isinstance(size, tuple) and len(size) == 2:
+            w, h = size
+        new_items.append(
+            {
+                "kind": "image",
+                "url": u,
+                "fallback": None,
+                "preview": u,
+                "tier": "original",
+                "badge": "原图（网页档）",
+                "width": w,
+                "height": h,
+            }
+        )
+    items[:] = new_items
+    warnings.append("图片：已用无头浏览器取到网页同档原尺寸（%d 张）。" % len(new_items))
+
+
 async def parse(url: str) -> dict[str, Any]:
     warnings: list[str] = []
     canonical, aweme_id = await _resolve(url)
@@ -379,6 +443,17 @@ async def parse(url: str) -> dict[str, Any]:
             "建议按顺序试：① 在「登录态 Cookie」里填入已登录的抖音 Cookie"
             "（登录态自带 Uifid / msToken，最有效）；② 等几分钟再试；③ 给服务配一个干净的出口 IP（代理）。"
         )
+
+    # 图集：分享页对新作品只下发 ~tplv-dy-lqen-new:1440:2160:q80（缩小档），
+    # 网页的 ~tplv-dy-aweme-images:q75（原尺寸）只走签名接口。这里用无头浏览器
+    # 打开作品页把原尺寸地址取回来；只有「看起来是缩小档」时才付这个代价。
+    if items and items[0].get("kind") == "image" and via != "api" and _looks_downscaled(items):
+        try:
+            await _browser_upgrade_images(aweme_id, items, warnings)
+        except Exception as e:  # noqa: BLE001
+            warnings.append(
+                "图片：浏览器兜底异常（%s: %s），返回平台分享档。" % (type(e).__name__, e)
+            )
 
     if via == "share":
         warnings.append("分享页直连成功。图片取高清原图、视频取最高码率档。")

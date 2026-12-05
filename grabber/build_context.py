@@ -52,6 +52,7 @@ REQUIRED = [
     "parsers/web_api.py",
     "parsers/cookie_guard.py",
     "parsers/browser_login.py",
+    "parsers/browser_images.py",
     "static/index.html",
 ]
 

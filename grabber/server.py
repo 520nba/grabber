@@ -210,12 +210,15 @@ async def diagnostics():
     """
     from parsers.base import fetch_diagnostics, impersonate_diagnostics
     from parsers.web_api import ttwid_last_error
+    from parsers import browser_images
 
     out = fetch_diagnostics()
     out["ttwid_last_error"] = ttwid_last_error()
     out["download_dir"] = DOWNLOAD_DIR
     # 当前实际选中的请求指纹（curl_cffi 改名时这里能直接看出来）
     out["impersonate"] = impersonate_diagnostics()
+    # 抖音图集的浏览器兜底：装了没、开没开、最近一次报错（排查"为什么图不够清"用）
+    out["browser_images"] = browser_images.status()
     return out
 
 

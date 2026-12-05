@@ -117,6 +117,16 @@ start.bat       # 启动服务，默认 http://0.0.0.0:8765
      `naturalWidth/Height` 回写真实尺寸。
   2. `url_list` 里混着 `~tplv-dy-shrink:<w>:<h>` 的**预缩放档**（画质明显更低），必须剔除；
      否则它会被选成备用档，主档一失败就静默掉画质。变换段不能手改（签名绑定路径，改了必 403）。
+  3. **2026-12 起的新图集作品，分享页只下发缩小档**：`~tplv-dy-lqen-new:1440:2160:q80`
+     （1440 宽）；网页客户端实际加载的是 `~tplv-dy-aweme-images:q75`（实测 2160×3240）。
+     后者只在需要 secsdk 签名的 detail 接口里，服务端直接调会被 Argus 403（补 `uifid`
+     也只到 `Signature Not Found`）。所以图集解析加了**浏览器兜底**：
+     容器里用 headless Chromium + 已填 Cookie 打开作品页，从 DOM / 网络响应里收集
+     网页真正加载的原尺寸地址（`parsers/browser_images.py`）。
+     - 只在 HTTP 结果看起来是缩小档（lqen / shrink / 写死尺寸）时触发，成功结果缓存 30 分钟；
+     - 单次约 10~15 秒；镜像需 `INSTALL_BROWSER=1`（发布用 `deploy_tag.py build --browser`）；
+     - 没装浏览器或 `GRABBER_DOUYIN_BROWSER=0` 时自动退回分享页结果，并在 warnings 里说明；
+     - `/api/diagnostics.browser_images` 可看开关、缓存条数与最近一次错误。
 - **视频**：把 `play_addr` / `play_addr_h264` / `play_addr_265` / `bit_rate[].play_addr` 统一收拢，
   按「分辨率 → 码率」降序取最高档（实测同一 1440×1080 视频：默认 h264 档 1.64MB，
   最高 h265 档 1.95MB、码率 +19%）。h265 档实测为 `hvc1` 封装，iOS / 相册可直接播放。
@@ -497,6 +507,13 @@ sudo docker compose down                 # 停掉
 - **手机端「下载到「文件」App」的文件名同样消毒**：`/api/video?dl=1` 的
   `Content-Disposition` 会先把标题里的 `...` 折叠成 `_` 再返回。否则这种名字存进
   Synology Drive / 素材库之后，同样会踩上面的 ComfyUI `/view` 400。
+- **抖音图集「原尺寸」兜底（2026-12 起）**：新图集作品在分享页里只有
+  `~tplv-dy-lqen-new:1440:2160:q80` 这种缩小档（1440 宽），网页实际加载的
+  `~tplv-dy-aweme-images:q75`（实测 2160×3240）只能通过带 secsdk 签名的 detail 接口拿到。
+  因此图集解析在「看起来是缩小档」时会用无头 Chromium（带已填 Cookie）打开作品页，
+  从 DOM / 网络响应收集原尺寸地址；缓存 30 分钟，单次约 10~15 秒。
+  开关：`GRABBER_DOUYIN_BROWSER=0` 关闭；镜像需 `INSTALL_BROWSER=1` 构建。
+  `/api/diagnostics.browser_images` 显示是否可用、缓存条数与最近错误。
 - **图片代理上限**：`/api/img` 默认拒绝超过 30MB 的响应（可用
   `GRABBER_MAX_IMAGE_BYTES` 调整，单位字节）。抖音/小红书的高清原图通常 1~3MB。
 - **TLS 校验**：默认关闭（部分 CDN 证书链不完整）。设 `GRABBER_VERIFY_TLS=1` 可恢复校验。
